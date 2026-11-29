@@ -1,5 +1,5 @@
 import type { TranslationKey } from "./i18n";
-import type { Inspection, InspectionInfo, Layout, Plan, PowerState, Status } from "./types";
+import type { Inspection, InspectionInfo, InstallMode, Layout, Plan, PowerState, Status } from "./types";
 
 export type PowerGate = "ok" | "battery" | "unknown";
 
@@ -38,28 +38,22 @@ export function isSizeValid(value: number, info: InspectionInfo): boolean {
     && max > 0 && min <= max && value >= min && value <= max;
 }
 
-// Armada space that stays usable after the chosen Android size is applied.
-// A fresh detect reports the current Android capacity and no Linux figure; an
-// occupied detect reports the Linux figure and keeps it unchanged.
-export function remainingLinuxGib(info: InspectionInfo, androidGib: number): number | null {
-  if (info.mode === "occupied") {
+export function remainingLinuxGib(info: InspectionInfo, androidGib: number, repartition = false): number | null {
+  if (info.mode === "occupied" && !repartition) {
     return typeof info.linux_gib === "number" ? info.linux_gib : null;
   }
-  if (info.mode === "fresh") {
-    const current = info.android_current_gib;
-    if (typeof current !== "number") return null;
-    return Math.max(0, current - androidGib);
-  }
-  return null;
+  const total = repartition ? info.allocation_gib : info.android_current_gib;
+  return (info.mode === "fresh" || (info.mode === "occupied" && repartition)) && typeof total === "number"
+    ? Math.max(0, total - androidGib)
+    : null;
 }
 
 export function isInstallableLayout(layout: Layout): layout is "fresh" | "occupied" {
   return layout === "fresh" || layout === "occupied";
 }
 
-// A fresh install factory-resets Android; replacing Armada keeps its data.
-export function erasesAndroidData(layout: Layout): boolean {
-  return layout === "fresh";
+export function erasesAndroidData(mode: Layout | InstallMode): boolean {
+  return mode === "fresh" || mode === "repartition";
 }
 
 export function installBlockCode(inspection: Inspection): string | null {
@@ -90,7 +84,7 @@ export function canReviewInstall(
 // Facts the final confirmation must show, taken from the returned plan rather
 // than the stale inspection. partition_names is one raw CLI string.
 export function confirmationFacts(plan: Plan): {
-  layout: "fresh" | "occupied";
+  layout: InstallMode;
   device: string;
   androidGib: number;
   linuxGib: number | null;
@@ -98,7 +92,7 @@ export function confirmationFacts(plan: Plan): {
   powerUnknown: boolean;
   erasesAndroid: boolean;
 } {
-  const layout: "fresh" | "occupied" = plan.mode === "occupied" ? "occupied" : "fresh";
+  const layout = plan.mode === "occupied" || plan.mode === "repartition" ? plan.mode : "fresh";
   return {
     layout,
     device: plan.device,
@@ -112,32 +106,25 @@ export function confirmationFacts(plan: Plan): {
   };
 }
 
-export function confirmationSpec(layout: "fresh" | "occupied"): {
+export function confirmationSpec(layout: InstallMode): {
   titleKey: TranslationKey;
   descriptionKey: TranslationKey;
   eraseKey: TranslationKey;
 } {
-  if (layout === "occupied") {
-    return {
-      titleKey: "confirm.title.occupied",
-      descriptionKey: "confirm.description.occupied",
-      eraseKey: "confirm.eraseScope.occupied",
-    };
-  }
   return {
-    titleKey: "confirm.title.fresh",
-    descriptionKey: "confirm.description.fresh",
-    eraseKey: "confirm.eraseScope.fresh",
+    titleKey: `confirm.title.${layout}`,
+    descriptionKey: `confirm.description.${layout}`,
+    eraseKey: `confirm.eraseScope.${layout}`,
   };
 }
 
-// The Android size controls only appear for a settled fresh detection that the
-// backend already accepted, with external power and real positive integer
-// bounds. Stale data kept during a new detect, battery-only power, an unknown
-// power source, a non-fresh layout and an unknown or inverted range all hide it.
+function supportsAllocation(inspection: Inspection): boolean {
+  const { layout, info } = inspection;
+  return layout === "fresh" || (layout === "occupied" && Number.isInteger(info.allocation_gib));
+}
+
 export function canShowAllocation(inspection: Inspection | null, detecting: boolean): boolean {
-  if (!inspection || detecting) return false;
-  if (inspection.layout !== "fresh" || !inspection.can_install) return false;
+  if (!inspection || detecting || !inspection.can_install || !supportsAllocation(inspection)) return false;
   if (powerGate(inspection.power) !== "ok") return false;
   const { min, max } = sizeBounds(inspection.info);
   return Number.isInteger(min) && Number.isInteger(max) && min > 0 && max > 0 && min <= max;
@@ -148,19 +135,17 @@ export function canShowAllocation(inspection: Inspection | null, detecting: bool
 // counts as a new target.
 function sameAllocationTarget(previous: Inspection | null, next: Inspection): boolean {
   if (!previous) return false;
-  if (previous.layout !== "fresh" || next.layout !== "fresh") return false;
+  if (previous.layout !== next.layout || !supportsAllocation(previous)) return false;
   const before = previous.info.table_fingerprint;
   const after = next.info.table_fingerprint;
   if (!before || !after) return false;
   return previous.info.device === next.info.device && before === after;
 }
 
-// Keeps the explicit choice only while the same fresh target stays in place,
-// clamping it to the bounds of the new detection. A different disk, a changed
-// or unknown partition table, or a non-fresh layout resets to that detection's
-// default size.
 export function nextAndroidSize(previous: Inspection | null, next: Inspection, selected: number): number {
-  if (next.layout !== "fresh") return 32;
-  if (!sameAllocationTarget(previous, next)) return defaultSizeFor(next.info);
-  return clampSize(selected, next.info);
+  if (!supportsAllocation(next)) return 32;
+  if (sameAllocationTarget(previous, next)) return clampSize(selected, next.info);
+  return next.layout === "occupied" && typeof next.info.android_gib === "number"
+    ? clampSize(next.info.android_gib, next.info)
+    : defaultSizeFor(next.info);
 }

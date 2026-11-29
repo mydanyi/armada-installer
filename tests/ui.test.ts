@@ -69,6 +69,21 @@ test("a fresh install erases Android, replacing Armada does not", () => {
   assert.match(translate("en", occupied.eraseKey), /target partitions/);
 });
 
+test("only an occupied layout with repartition support offers allocation", () => {
+  const legacy = { ...inspection(), layout: "occupied" as const,
+    info: { mode: "occupied", device: "/dev/sda", table_fingerprint: "occupied",
+      android_gib: 64, linux_gib: 64 } };
+  const current = { ...legacy, info: { ...legacy.info,
+    android_min_gib: 8, android_max_gib: 93, allocation_gib: 127 } };
+  assert.equal(canShowAllocation(legacy, false), false);
+  assert.equal(canShowAllocation(current, false), true);
+  assert.equal(nextAndroidSize(null, current, 32), 64);
+  assert.equal(remainingLinuxGib(current.info, 70, true), 57);
+  assert.equal(remainingLinuxGib(current.info, 70), 64);
+  assert.equal(erasesAndroidData("repartition"), true);
+  assert.match(translate("en", confirmationSpec("repartition").eraseKey), /Android.*Armada/);
+});
+
 test("the Android size slider is bounded and starts at min(max(32, min), max)", () => {
   const info = { android_min_gib: 16, android_max_gib: 512 };
   assert.deepEqual(sizeBounds(info), { min: 16, max: 512 });

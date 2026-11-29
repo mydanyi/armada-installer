@@ -3,8 +3,8 @@ import type { Inspection, Plan, Result, Status } from "./types";
 
 export const getInspection = () => call<[], Result<Inspection>>("get_inspection");
 
-export const prepareInstall = (androidGib: number | null) =>
-  call<[number | null], Result<Plan>>("prepare_install", androidGib);
+export const prepareInstall = (androidGib: number | null, repartition: boolean, expectedTable: string) =>
+  call<[number | null, boolean, string], Result<Plan>>("prepare_install", androidGib, repartition, expectedTable);
 
 export const startInstall = (token: string, confirmed: boolean) =>
   call<[string, boolean], Result<Status>>("start_install", token, confirmed);
