@@ -29,8 +29,8 @@ class Plugin:
     async def get_inspection(self):
         return await self._call(self._service.inspect)
 
-    async def prepare_install(self, android_gib=None):
-        return await self._call(self._service.prepare, android_gib)
+    async def prepare_install(self, android_gib=None, repartition=False, expected_table=None):
+        return await self._call(self._service.prepare, android_gib, repartition, expected_table)
 
     async def start_install(self, token, confirmed=False):
         return await self._call(self._service.start, token, confirmed)

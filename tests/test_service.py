@@ -270,6 +270,31 @@ class StartTests(ServiceTestCase):
         self.assertNotIn("--userdata-gib", tail)
         self.assertEqual(tail[tail.index("--expect-table") + 1], FINGERPRINT)
 
+    def test_repartition_is_prepared_read_only_and_launches_only_after_confirmation(self):
+        detected = detect("occupied", android_min_gib=8, android_max_gib=93, allocation_gib=127)
+        svc = self.service(plan=detected, allow_launch=True)
+        with self.assertRaises(service.InstallerError) as caught:
+            svc.prepare(70, repartition=True, expected_table="stale")
+        self.assertEqual(caught.exception.code, "target_changed")
+        plan = svc.prepare(70, repartition=True, expected_table=FINGERPRINT)
+        self.assertEqual((plan["mode"], plan["android_gib"], plan["android_current_gib"], plan["linux_gib"]),
+                         ("repartition", 70, 64, 57))
+        self.assertEqual(self.runner.launched(), [])
+        with self.assertRaises(service.InstallerError):
+            svc.start(plan["token"], confirmed=False)
+        svc.start(plan["token"], confirmed=True)
+        argv = self.runner.launched()[0]
+        self.assertEqual(argv[argv.index("--userdata-gib") + 1], "70")
+        self.assertEqual(argv[argv.index("--expect-table") + 1], FINGERPRINT)
+        self.assertIn("--repartition", argv)
+
+    def test_repartition_requires_occupied_layout_with_supported_bounds(self):
+        for detected in (detect("occupied"), detect()):
+            svc = self.service(plan=detected)
+            with self.assertRaises(service.InstallerError) as caught:
+                svc.prepare(32, repartition=True)
+            self.assertEqual(caught.exception.code, "repartition_unavailable")
+
     def test_start_requires_confirmation_and_one_use_token(self):
         svc = self.service(allow_launch=True)
         plan = svc.prepare(android_gib=32)

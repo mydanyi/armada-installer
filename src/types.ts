@@ -1,11 +1,13 @@
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string; detail: string };
 
 export type Layout = "fresh" | "occupied" | "toosmall" | "unavailable";
+export type InstallMode = "fresh" | "occupied" | "repartition";
 
 export interface InspectionInfo {
   mode: string;
   device: string;
   table_fingerprint: string;
+  allocation_gib?: number;
   android_min_gib?: number;
   android_max_gib?: number;
   android_current_gib?: number;

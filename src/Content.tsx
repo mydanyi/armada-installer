@@ -21,7 +21,6 @@ import {
   clampSize,
   confirmationFacts,
   confirmationSpec,
-  erasesAndroidData,
   installBlockCode,
   isInstallableLayout,
   isSizeValid,
@@ -129,6 +128,7 @@ export function Content({ locale: localeProp, onLocaleChange, hideLanguageSelect
   const [modalOpen, setModalOpen] = useState(false);
   const [actionError, setActionError] = useState<ErrorInfo | null>(null);
   const [androidGib, setAndroidGib] = useState(32);
+  const [repartition, setRepartition] = useState(false);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [statusError, setStatusError] = useState(true);
@@ -159,6 +159,8 @@ export function Content({ locale: localeProp, onLocaleChange, hideLanguageSelect
   const loadInspection = useCallback(async () => {
     if (detecting.current) return;
     detecting.current = true;
+    setRepartition(false);
+    setActionError(null);
     setLoading(true);
     try {
       const result = await getInspection();
@@ -232,11 +234,9 @@ export function Content({ locale: localeProp, onLocaleChange, hideLanguageSelect
     // The handler keeps the same guard as the button; a disabled button alone
     // must never be the only thing standing between the user and an install.
     if (!canReviewInstall(inspection, status, statusError, retryRequested)) return;
-    const layout = inspection.layout;
-    // A fresh install needs the settled allocation gate as well: no size was
-    // ever chosen while the slider stayed hidden.
-    if (layout === "fresh" && !canShowAllocation(inspection, loading)) return;
-    const requested = layout === "fresh" ? clampSize(androidGib, inspection.info) : null;
+    const changesAllocation = inspection.layout === "fresh" || repartition;
+    if (changesAllocation && !canShowAllocation(inspection, loading)) return;
+    const requested = changesAllocation ? clampSize(androidGib, inspection.info) : null;
     if (requested !== null && !isSizeValid(requested, inspection.info)) {
       setActionError({ code: "invalid_android_size", detail: "" });
       return;
@@ -245,7 +245,7 @@ export function Content({ locale: localeProp, onLocaleChange, hideLanguageSelect
     setBusy(true);
     setActionError(null);
     try {
-      const result = await prepareInstall(requested);
+      const result = await prepareInstall(requested, repartition, inspection.info.table_fingerprint);
       if (!mounted.current) return;
       if (!result.ok) {
         setActionError({ code: result.error, detail: result.detail });
@@ -261,7 +261,7 @@ export function Content({ locale: localeProp, onLocaleChange, hideLanguageSelect
       actionLock.current = false;
       if (mounted.current) setBusy(false);
     }
-  }, [androidGib, busy, inspection, loading, modalOpen, openConfirm, retryRequested, status, statusError]);
+  }, [androidGib, busy, inspection, loading, modalOpen, openConfirm, repartition, retryRequested, status, statusError]);
 
   const doPowerOff = useCallback(async () => {
     if (actionLock.current) return;
@@ -494,35 +494,45 @@ export function Content({ locale: localeProp, onLocaleChange, hideLanguageSelect
     );
   } else {
     const layout = isInstallableLayout(inspection.layout) ? inspection.layout : null;
-    const bounds = inspection.layout === "fresh" ? sizeBounds(inspection.info) : null;
-    const remaining = layout ? remainingLinuxGib(inspection.info, androidGib) : null;
-    const sizeOk = inspection.layout !== "fresh" || isSizeValid(androidGib, inspection.info);
+    const changesAllocation = layout === "fresh" || repartition;
+    const bounds = changesAllocation ? sizeBounds(inspection.info) : null;
+    const remaining = layout ? remainingLinuxGib(inspection.info, androidGib, repartition) : null;
     const allocation = canShowAllocation(inspection, loading);
-    const canReview = canReviewInstall(inspection, status, statusError, retryRequested) && sizeOk
-      && (layout !== "fresh" || allocation);
+    const canReview = canReviewInstall(inspection, status, statusError, retryRequested)
+      && (!changesAllocation || (allocation && isSizeValid(androidGib, inspection.info)));
     const blockCode = installBlockCode(inspection);
     const gate = powerGate(inspection.power);
-    const needsRefresh = gate !== "ok" || statusError || status === null;
+    const needsRefresh = gate !== "ok" || statusError || status === null || actionError?.code === "target_changed";
     body = (
       <>
         <PanelSectionRow>
           <Field description={text("inspection.hint")} />
         </PanelSectionRow>
         {infoRows(inspection)}
-        {layout ? (
+        {layout === "occupied" && allocation ? (
           <PanelSectionRow>
-            <Field
-              label={text(layout === "fresh" ? "fresh.title" : "occupied.title")}
-              description={text(erasesAndroidData(layout) ? "fresh.warning" : "occupied.warning")}
+            <ToggleField
+              label={text("repartition.label")}
+              checked={repartition}
+              disabled={busy || modalOpen}
+              onChange={setRepartition}
             />
           </PanelSectionRow>
         ) : null}
-        {inspection.layout === "fresh" && !allocation ? (
+        {layout ? (
+          <PanelSectionRow>
+            <Field
+              label={text(layout === "fresh" ? "fresh.title" : repartition ? "repartition.title" : "occupied.title")}
+              description={text(layout === "fresh" ? "fresh.warning" : repartition ? "repartition.warning" : "occupied.warning")}
+            />
+          </PanelSectionRow>
+        ) : null}
+        {changesAllocation && !allocation ? (
           <PanelSectionRow>
             <Field description={text("detect.hint")} />
           </PanelSectionRow>
         ) : null}
-        {inspection.layout === "fresh" && bounds && allocation ? (
+        {bounds && allocation ? (
           <>
             <PanelSectionRow>
               <SliderField
@@ -549,7 +559,7 @@ export function Content({ locale: localeProp, onLocaleChange, hideLanguageSelect
             </PanelSectionRow>
           </>
         ) : null}
-        {inspection.layout === "occupied" ? (
+        {layout === "occupied" && !repartition ? (
           <>
             <PanelSectionRow>
               <Field

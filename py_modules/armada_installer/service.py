@@ -208,7 +208,7 @@ class InstallerService:
 
     # -- preparation --------------------------------------------------------
 
-    def prepare(self, android_gib=None):
+    def prepare(self, android_gib=None, repartition=False, expected_table=None):
         with self._lock:
             if _state_of(self._show()) == "running":
                 raise InstallerError("unit_running", "an installation is already running")
@@ -217,9 +217,14 @@ class InstallerService:
                 raise InstallerError(seen["reason"] or "inspection_failed", seen["detail"])
             info, mode = seen["info"], seen["info"]["mode"]
             fingerprint = info["table_fingerprint"]
-            if mode == "occupied":
+            if expected_table is not None and expected_table != fingerprint:
+                raise InstallerError("target_changed", "the partition table changed; detect the disk again")
+            if type(repartition) is not bool or (repartition and
+                    (mode != "occupied" or type(info.get("allocation_gib")) is not int)):
+                raise InstallerError("repartition_unavailable", "this layout does not support repartitioning")
+            if mode == "occupied" and not repartition:
                 if android_gib is not None:
-                    raise InstallerError("invalid_android_size", "an Android size only applies to a fresh install")
+                    raise InstallerError("invalid_android_size", "an Android size requires a fresh install or repartitioning")
                 # The existing Android partition is kept as-is, so current equals retained.
                 plan_android = info.get("android_gib")
                 plan_current = info.get("android_gib")
@@ -234,17 +239,19 @@ class InstallerService:
                 if not minimum <= android_gib <= maximum:
                     raise InstallerError("invalid_android_size",
                                          f"the Android size must be {minimum}..{maximum} GiB")
-                current = info.get("android_current_gib")
-                plan_android, plan_current = android_gib, current
-                linux_gib = current - android_gib if type(current) is int else None
+                total = info.get("allocation_gib" if repartition else "android_current_gib")
+                plan_android = android_gib
+                plan_current = info.get("android_gib") if repartition else total
+                linux_gib = total - android_gib if type(total) is int else None
                 snapshot_android = android_gib
             token = secrets.token_hex(16)
             snapshot = {"mode": mode, "device": info["device"], "table_fingerprint": fingerprint,
-                        "android_gib": snapshot_android, "power": seen["power"],
+                        "android_gib": snapshot_android, "repartition": repartition, "power": seen["power"],
                         "partition_names": info.get("partition_names", "")}
             self._token, self._snapshot = token, snapshot
             return {"token": token, "device": info["device"], "table_fingerprint": fingerprint,
-                    "mode": mode, "android_gib": plan_android, "android_current_gib": plan_current,
+                    "mode": "repartition" if repartition else mode,
+                    "android_gib": plan_android, "android_current_gib": plan_current,
                     "linux_gib": linux_gib, "partition_names": snapshot["partition_names"],
                     "power": seen["power"]}
 
@@ -270,9 +277,10 @@ class InstallerService:
                     or info.get("table_fingerprint") != snapshot["table_fingerprint"]
                     or info.get("partition_names", "") != snapshot["partition_names"]):
                 raise InstallerError("target_changed", "the target device or its layout changed; prepare again")
-            if snapshot["mode"] == "fresh":
+            if snapshot["android_gib"] is not None:
                 minimum, maximum = info.get("android_min_gib"), info.get("android_max_gib")
                 if (type(minimum) is not int or type(maximum) is not int
+                        or (snapshot["repartition"] and type(info.get("allocation_gib")) is not int)
                         or not minimum <= snapshot["android_gib"] <= maximum):
                     raise InstallerError("target_changed", "the Android size bounds changed; prepare again")
             if state in ("succeeded", "failed"):
@@ -297,8 +305,10 @@ class InstallerService:
                 "--property", f"StandardError=append:{self._log_path}",
                 "--", INSTALLER, "--device", snapshot["device"], "install", "--assume-yes",
                 "--expect-table", snapshot["table_fingerprint"]]
-        if snapshot["mode"] == "fresh":
+        if snapshot["android_gib"] is not None:
             argv += ["--userdata-gib", str(snapshot["android_gib"])]
+        if snapshot["repartition"]:
+            argv.append("--repartition")
         return argv
 
     def _reset_unit(self, state):
